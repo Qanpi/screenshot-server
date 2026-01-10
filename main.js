@@ -4,13 +4,21 @@ const puppeteer = require('puppeteer');
 const app = express();
 const PORT = 3001;
 
+// Realistic user agent to avoid headless detection
+const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+
 // Launch browser once and reuse
 let browser;
 
 async function initBrowser() {
     browser = await puppeteer.launch({
-        headless: true,
-        args: ['--no-sandbox', '--disable-setuid-sandbox']
+        headless: 'new', // Use new headless mode (less detectable)
+        args: [
+            '--no-sandbox',
+            '--disable-setuid-sandbox',
+            '--disable-blink-features=AutomationControlled', // Hide automation
+            '--disable-web-security', // Allow cross-origin requests
+        ]
     });
     console.log('Browser launched');
 }
@@ -27,6 +35,8 @@ app.get('/screenshot', async (req, res) => {
         const height = parseInt(req.query.height) || 720;
         const delay = parseInt(req.query.delay) || 0;
         const fullPage = req.query.fullPage !== 'false'; // defaults to true
+        const debug = req.query.debug === 'true'; // Return debug info instead of screenshot
+        const timeout = parseInt(req.query.timeout) || 30000;
 
         if (!url) {
             return res.status(400).json({ error: 'URL parameter is required' });
@@ -35,24 +45,56 @@ app.get('/screenshot', async (req, res) => {
         // Decode the URL in case it was encoded
         const decodedUrl = decodeURIComponent(url);
         console.log('Taking screenshot of:', decodedUrl);
-        console.log('Options:', { width, height, delay, fullPage });
+        console.log('Options:', { width, height, delay, fullPage, debug, timeout });
         
         // Use incognito context for clean state (no cookies/cache)
         context = await browser.createBrowserContext();
         page = await context.newPage();
         
+        // Set realistic user agent
+        await page.setUserAgent(USER_AGENT);
+        
+        // Hide webdriver property
+        await page.evaluateOnNewDocument(() => {
+            Object.defineProperty(navigator, 'webdriver', { get: () => false });
+        });
+        
         await page.setViewport({ width, height });
+        
+        // Collect console logs and network errors for debugging
+        const consoleLogs = [];
+        const networkErrors = [];
+        const failedRequests = [];
+        
+        page.on('console', msg => {
+            consoleLogs.push({ type: msg.type(), text: msg.text() });
+            if (debug) console.log('PAGE LOG:', msg.type(), msg.text());
+        });
+        
+        page.on('pageerror', err => {
+            consoleLogs.push({ type: 'error', text: err.message });
+            if (debug) console.log('PAGE ERROR:', err.message);
+        });
+        
+        page.on('requestfailed', request => {
+            const failure = {
+                url: request.url(),
+                reason: request.failure()?.errorText || 'unknown'
+            };
+            failedRequests.push(failure);
+            console.log('REQUEST FAILED:', failure.url, '-', failure.reason);
+        });
         
         await page.goto(decodedUrl, { 
             waitUntil: 'networkidle2',
-            timeout: 30000 
+            timeout
         });
 
         // Wait for custom selector if provided
         if (selector) {
             const decodedSelector = decodeURIComponent(selector);
             console.log('Waiting for selector:', decodedSelector);
-            await page.waitForSelector(decodedSelector, { timeout: 30000 });
+            await page.waitForSelector(decodedSelector, { timeout });
             console.log('Selector found!');
         }
 
@@ -62,7 +104,7 @@ app.get('/screenshot', async (req, res) => {
             console.log('Waiting for text:', decodedText);
             await page.waitForFunction(
                 (text) => document.body.innerText.includes(text),
-                { timeout: 30000 },
+                { timeout },
                 decodedText
             );
             console.log('Text found!');
@@ -72,6 +114,21 @@ app.get('/screenshot', async (req, res) => {
         if (delay > 0) {
             console.log(`Waiting ${delay}ms before screenshot...`);
             await new Promise(resolve => setTimeout(resolve, delay));
+        }
+        
+        // Debug mode: return page info instead of screenshot
+        if (debug) {
+            const pageContent = await page.content();
+            const bodyText = await page.evaluate(() => document.body.innerText);
+            return res.json({
+                url: decodedUrl,
+                consoleLogs,
+                failedRequests,
+                pageTitle: await page.title(),
+                bodyTextLength: bodyText.length,
+                bodyTextPreview: bodyText.substring(0, 2000),
+                htmlLength: pageContent.length
+            });
         }
         
         const screenshot = await page.screenshot({ 
@@ -123,5 +180,7 @@ initBrowser().then(() => {
         console.log('  - height: Viewport height (default: 720)');
         console.log('  - delay: Delay in ms before taking screenshot (default: 0)');
         console.log('  - fullPage: Capture full page (default: true, set to "false" to disable)');
+        console.log('  - timeout: Custom timeout in ms (default: 30000)');
+        console.log('  - debug: Return JSON with console logs and page info instead of screenshot (set to "true")');
     });
 });
