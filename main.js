@@ -22,6 +22,7 @@ app.get('/screenshot', async (req, res) => {
     try {
         const url = req.query.url;
         const selector = req.query.selector;
+        const waitForText = req.query.waitForText;
         const width = parseInt(req.query.width) || 1280;
         const height = parseInt(req.query.height) || 720;
         const delay = parseInt(req.query.delay) || 0;
@@ -53,6 +54,18 @@ app.get('/screenshot', async (req, res) => {
             console.log('Waiting for selector:', decodedSelector);
             await page.waitForSelector(decodedSelector, { timeout: 30000 });
             console.log('Selector found!');
+        }
+
+        // Wait for specific text to appear in the document
+        if (waitForText) {
+            const decodedText = decodeURIComponent(waitForText);
+            console.log('Waiting for text:', decodedText);
+            await page.waitForFunction(
+                (text) => document.body.innerText.includes(text),
+                { timeout: 30000 },
+                decodedText
+            );
+            console.log('Text found!');
         }
 
         // Apply custom delay if specified
@@ -105,6 +118,7 @@ initBrowser().then(() => {
         console.log('Available parameters:');
         console.log('  - url (required): The URL to screenshot');
         console.log('  - selector: CSS selector to wait for before taking screenshot');
+        console.log('  - waitForText: Text to wait for before taking screenshot');
         console.log('  - width: Viewport width (default: 1280)');
         console.log('  - height: Viewport height (default: 720)');
         console.log('  - delay: Delay in ms before taking screenshot (default: 0)');
