@@ -99,7 +99,7 @@ process.on('SIGINT', async () => {
 
 // Start server
 initBrowser().then(() => {
-    app.listen(PORT, () => {
+    app.listen(PORT, '0.0.0.0', () => {
         console.log(`Server running at http://localhost:${PORT}`);
         console.log(`Screenshot endpoint: http://localhost:${PORT}/screenshot?url=https://example.com`);
         console.log('Available parameters:');
