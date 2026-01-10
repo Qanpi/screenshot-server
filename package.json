@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "express": "^4.21.2",
+    "firebase-admin": "^13.6.0",
     "puppeteer": "^23.11.1"
   },
   "private": true,

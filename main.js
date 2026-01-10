@@ -1,8 +1,32 @@
 const express = require('express');
 const puppeteer = require('puppeteer');
+const admin = require('firebase-admin');
 
 const app = express();
 const PORT = 3001;
+
+// Firebase App ID (from your Firebase config)
+const FIREBASE_APP_ID = process.env.FIREBASE_APP_ID;
+console.debug('FIREBASE_APP_ID', FIREBASE_APP_ID);
+
+// Initialize Firebase Admin
+let firebaseInitialized = false;
+try {
+    // Try to load service account from file or environment
+    const serviceAccountPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    console.debug('serviceAccountPath', serviceAccountPath);
+    const serviceAccount = require(serviceAccountPath);
+    
+    admin.initializeApp({
+        credential: admin.credential.cert(serviceAccount),
+        projectId: serviceAccount.project_id
+    });
+    firebaseInitialized = true;
+    console.log('Firebase Admin initialized with service account');
+} catch (err) {
+    console.warn('Could not initialize Firebase Admin:', err.message);
+    console.warn('App Check token generation will be disabled');
+}
 
 // Realistic user agent to avoid headless detection
 const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
@@ -21,6 +45,22 @@ async function initBrowser() {
         ]
     });
     console.log('Browser launched');
+}
+
+// Generate App Check token using Firebase Admin SDK
+async function generateAppCheckToken() {
+    if (!firebaseInitialized) {
+        return null;
+    }
+    
+    try {
+        const appCheckToken = await admin.appCheck().createToken(FIREBASE_APP_ID);
+        console.log('Generated App Check token, expires:', new Date(appCheckToken.ttlMillis + Date.now()).toISOString());
+        return appCheckToken.token;
+    } catch (err) {
+        console.error('Failed to generate App Check token:', err.message);
+        return null;
+    }
 }
 
 app.get('/screenshot', async (req, res) => {
@@ -58,6 +98,25 @@ app.get('/screenshot', async (req, res) => {
         await page.evaluateOnNewDocument(() => {
             Object.defineProperty(navigator, 'webdriver', { get: () => false });
         });
+        
+        // Generate App Check token before page loads
+        const appCheckToken = await generateAppCheckToken();
+        
+        if (appCheckToken) {
+            // Enable request interception to add App Check header to all requests
+            await page.setRequestInterception(true);
+            
+            page.on('request', (request) => {
+                const headers = {
+                    ...request.headers(),
+                    'X-Firebase-AppCheck': appCheckToken,
+                };
+                request.continue({ headers });
+                if (debug) console.log('Request with App Check:', request.url().substring(0, 100));
+            });
+            
+            console.log('App Check token will be added to all requests via X-Firebase-AppCheck header');
+        }
         
         await page.setViewport({ width, height });
         
