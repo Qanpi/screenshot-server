@@ -49,16 +49,29 @@ async function initBrowser() {
     console.log('Browser launched');
 }
 
-// Generate App Check token using Firebase Admin SDK
-async function generateAppCheckToken() {
+// Cache App Check token (valid for ~1 hour)
+let cachedAppCheckToken = null;
+let tokenExpiresAt = 0;
+
+// Generate or reuse App Check token
+async function getAppCheckToken() {
     if (!firebaseInitialized) {
         return null;
     }
     
+    // Reuse cached token if still valid (with 5 min buffer)
+    const now = Date.now();
+    if (cachedAppCheckToken && tokenExpiresAt > now + 5 * 60 * 1000) {
+        console.log('Using cached App Check token, expires:', new Date(tokenExpiresAt).toISOString());
+        return cachedAppCheckToken;
+    }
+    
     try {
         const appCheckToken = await admin.appCheck().createToken(FIREBASE_APP_ID);
-        console.log('Generated App Check token, expires:', new Date(appCheckToken.ttlMillis + Date.now()).toISOString());
-        return appCheckToken.token;
+        cachedAppCheckToken = appCheckToken.token;
+        tokenExpiresAt = now + appCheckToken.ttlMillis;
+        console.log('Generated new App Check token, expires:', new Date(tokenExpiresAt).toISOString());
+        return cachedAppCheckToken;
     } catch (err) {
         console.error('Failed to generate App Check token:', err.message);
         return null;
@@ -102,7 +115,7 @@ app.get('/screenshot', async (req, res) => {
         });
         
         // Generate App Check token before page loads
-        const appCheckToken = await generateAppCheckToken();
+        const appCheckToken = await getAppCheckToken();
         
         if (appCheckToken) {
             // Enable request interception to add App Check header to all requests
@@ -138,37 +151,72 @@ app.get('/screenshot', async (req, res) => {
         });
         
         page.on('requestfailed', request => {
+            const reason = request.failure()?.errorText || 'unknown';
+            
+            // Ignore ERR_ABORTED - these are expected when page closes (analytics, long-polling, etc.)
+            if (reason === 'net::ERR_ABORTED') {
+                return;
+            }
+            
             const failure = {
                 url: request.url(),
-                reason: request.failure()?.errorText || 'unknown'
+                reason
             };
             failedRequests.push(failure);
             console.log('REQUEST FAILED:', failure.url, '-', failure.reason);
         });
         
-        await page.goto(decodedUrl, { 
-            waitUntil: 'networkidle2',
-            timeout
-        });
+        // Retry logic for page load and content waiting
+        const maxRetries = 3;
+        let lastError = null;
+        
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                if (attempt > 1) {
+                    console.log(`Retry attempt ${attempt}/${maxRetries}...`);
+                }
+                
+                await page.goto(decodedUrl, { 
+                    waitUntil: 'networkidle2',
+                    timeout
+                });
 
-        // Wait for custom selector if provided
-        if (selector) {
-            const decodedSelector = decodeURIComponent(selector);
-            console.log('Waiting for selector:', decodedSelector);
-            await page.waitForSelector(decodedSelector, { timeout });
-            console.log('Selector found!');
+                // Wait for custom selector if provided
+                if (selector) {
+                    const decodedSelector = decodeURIComponent(selector);
+                    console.log('Waiting for selector:', decodedSelector);
+                    await page.waitForSelector(decodedSelector, { timeout: timeout / maxRetries });
+                    console.log('Selector found!');
+                }
+
+                // Wait for specific text to appear in the document
+                if (waitForText) {
+                    const decodedText = decodeURIComponent(waitForText);
+                    console.log('Waiting for text:', decodedText);
+                    await page.waitForFunction(
+                        (text) => document.body.innerText.includes(text),
+                        { timeout: timeout / maxRetries },
+                        decodedText
+                    );
+                    console.log('Text found!');
+                }
+                
+                // Success - break out of retry loop
+                lastError = null;
+                break;
+            } catch (err) {
+                lastError = err;
+                console.log(`Attempt ${attempt} failed:`, err.message);
+                
+                if (attempt < maxRetries) {
+                    // Reload the page for next attempt
+                    await page.reload({ waitUntil: 'networkidle2', timeout });
+                }
+            }
         }
-
-        // Wait for specific text to appear in the document
-        if (waitForText) {
-            const decodedText = decodeURIComponent(waitForText);
-            console.log('Waiting for text:', decodedText);
-            await page.waitForFunction(
-                (text) => document.body.innerText.includes(text),
-                { timeout },
-                decodedText
-            );
-            console.log('Text found!');
+        
+        if (lastError) {
+            throw lastError;
         }
 
         // Apply custom delay if specified
