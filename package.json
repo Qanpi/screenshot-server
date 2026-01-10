@@ -1,0 +1,20 @@
+{
+  "name": "puppeteer-screenshot-server",
+  "version": "1.0.0",
+  "description": "Express server that takes screenshots using Puppeteer",
+  "main": "main.js",
+  "scripts": {
+    "start": "node main.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "puppeteer": "^23.11.1"
+  },
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  }
+}
