@@ -89,7 +89,11 @@ app.get('/screenshot', async (req, res) => {
         const width = parseInt(req.query.width) || 1280;
         const height = parseInt(req.query.height) || 720;
         const delay = parseInt(req.query.delay) || 0;
-        const fullPage = req.query.fullPage !== 'false'; // defaults to true
+        // Default fullPage to false if height is specified, otherwise true
+        const heightSpecified = req.query.height !== undefined;
+        const fullPage = req.query.fullPage === 'true' ? true : 
+                         req.query.fullPage === 'false' ? false : 
+                         !heightSpecified;
         const debug = req.query.debug === 'true'; // Return debug info instead of screenshot
         const timeout = parseInt(req.query.timeout) || 30000;
 
