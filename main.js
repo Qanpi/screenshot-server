@@ -22,6 +22,10 @@ app.get('/screenshot', async (req, res) => {
     try {
         const url = req.query.url;
         const selector = req.query.selector;
+        const width = parseInt(req.query.width) || 1280;
+        const height = parseInt(req.query.height) || 720;
+        const delay = parseInt(req.query.delay) || 0;
+        const fullPage = req.query.fullPage !== 'false'; // defaults to true
 
         if (!url) {
             return res.status(400).json({ error: 'URL parameter is required' });
@@ -30,12 +34,13 @@ app.get('/screenshot', async (req, res) => {
         // Decode the URL in case it was encoded
         const decodedUrl = decodeURIComponent(url);
         console.log('Taking screenshot of:', decodedUrl);
+        console.log('Options:', { width, height, delay, fullPage });
         
         // Use incognito context for clean state (no cookies/cache)
         context = await browser.createBrowserContext();
         page = await context.newPage();
         
-        await page.setViewport({ width: 1280, height: 720 });
+        await page.setViewport({ width, height });
         
         await page.goto(decodedUrl, { 
             waitUntil: 'networkidle2',
@@ -49,10 +54,16 @@ app.get('/screenshot', async (req, res) => {
             await page.waitForSelector(decodedSelector, { timeout: 30000 });
             console.log('Selector found!');
         }
+
+        // Apply custom delay if specified
+        if (delay > 0) {
+            console.log(`Waiting ${delay}ms before screenshot...`);
+            await new Promise(resolve => setTimeout(resolve, delay));
+        }
         
         const screenshot = await page.screenshot({ 
             type: 'png',
-            fullPage: true,
+            fullPage,
             encoding: 'binary'
         });
         
@@ -90,6 +101,13 @@ process.on('SIGINT', async () => {
 initBrowser().then(() => {
     app.listen(PORT, () => {
         console.log(`Server running at http://localhost:${PORT}`);
-        console.log(`Screenshot endpoint: http://localhost:${PORT}/screenshot?url=https://example.com&selector=.my-class`);
+        console.log(`Screenshot endpoint: http://localhost:${PORT}/screenshot?url=https://example.com`);
+        console.log('Available parameters:');
+        console.log('  - url (required): The URL to screenshot');
+        console.log('  - selector: CSS selector to wait for before taking screenshot');
+        console.log('  - width: Viewport width (default: 1280)');
+        console.log('  - height: Viewport height (default: 720)');
+        console.log('  - delay: Delay in ms before taking screenshot (default: 0)');
+        console.log('  - fullPage: Capture full page (default: true, set to "false" to disable)');
     });
 });
