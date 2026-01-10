@@ -16,22 +16,45 @@ async function initBrowser() {
 }
 
 app.get('/screenshot', async (req, res) => {
+    let context;
+    let page;
+    
     try {
-        const page = await browser.newPage();
+        const url = req.query.url;
+        const selector = req.query.selector;
+
+        if (!url) {
+            return res.status(400).json({ error: 'URL parameter is required' });
+        }
+
+        // Decode the URL in case it was encoded
+        const decodedUrl = decodeURIComponent(url);
+        console.log('Taking screenshot of:', decodedUrl);
+        
+        // Use incognito context for clean state (no cookies/cache)
+        context = await browser.createBrowserContext();
+        page = await context.newPage();
+        
         await page.setViewport({ width: 1280, height: 720 });
         
-        await page.goto('https://www.google.com', { 
+        await page.goto(decodedUrl, { 
             waitUntil: 'networkidle2',
             timeout: 30000 
         });
+
+        // Wait for custom selector if provided
+        if (selector) {
+            const decodedSelector = decodeURIComponent(selector);
+            console.log('Waiting for selector:', decodedSelector);
+            await page.waitForSelector(decodedSelector, { timeout: 30000 });
+            console.log('Selector found!');
+        }
         
         const screenshot = await page.screenshot({ 
             type: 'png',
-            fullPage: false,
+            fullPage: true,
             encoding: 'binary'
         });
-        
-        await page.close();
         
         const buffer = Buffer.from(screenshot);
         console.log('Screenshot size:', buffer.length, 'bytes');
@@ -44,6 +67,10 @@ app.get('/screenshot', async (req, res) => {
     } catch (error) {
         console.error('Screenshot error:', error);
         res.status(500).json({ error: error.message });
+    } finally {
+        // Clean up
+        if (page) await page.close();
+        if (context) await context.close();
     }
 });
 
@@ -63,6 +90,6 @@ process.on('SIGINT', async () => {
 initBrowser().then(() => {
     app.listen(PORT, () => {
         console.log(`Server running at http://localhost:${PORT}`);
-        console.log(`Screenshot endpoint: http://localhost:${PORT}/screenshot`);
+        console.log(`Screenshot endpoint: http://localhost:${PORT}/screenshot?url=https://example.com&selector=.my-class`);
     });
 });
