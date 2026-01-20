@@ -1,5 +1,3 @@
-require('dotenv').config();
-
 const express = require('express');
 const puppeteer = require('puppeteer');
 const admin = require('firebase-admin');
@@ -49,29 +47,16 @@ async function initBrowser() {
     console.log('Browser launched');
 }
 
-// Cache App Check token (valid for ~1 hour)
-let cachedAppCheckToken = null;
-let tokenExpiresAt = 0;
-
-// Generate or reuse App Check token
-async function getAppCheckToken() {
+// Generate App Check token using Firebase Admin SDK
+async function generateAppCheckToken() {
     if (!firebaseInitialized) {
         return null;
     }
     
-    // Reuse cached token if still valid (with 5 min buffer)
-    const now = Date.now();
-    if (cachedAppCheckToken && tokenExpiresAt > now + 5 * 60 * 1000) {
-        console.log('Using cached App Check token, expires:', new Date(tokenExpiresAt).toISOString());
-        return cachedAppCheckToken;
-    }
-    
     try {
         const appCheckToken = await admin.appCheck().createToken(FIREBASE_APP_ID);
-        cachedAppCheckToken = appCheckToken.token;
-        tokenExpiresAt = now + appCheckToken.ttlMillis;
-        console.log('Generated new App Check token, expires:', new Date(tokenExpiresAt).toISOString());
-        return cachedAppCheckToken;
+        console.log('Generated App Check token, expires:', new Date(appCheckToken.ttlMillis + Date.now()).toISOString());
+        return appCheckToken.token;
     } catch (err) {
         console.error('Failed to generate App Check token:', err.message);
         return null;
@@ -89,13 +74,11 @@ app.get('/screenshot', async (req, res) => {
         const width = parseInt(req.query.width) || 1280;
         const height = parseInt(req.query.height) || 720;
         const delay = parseInt(req.query.delay) || 0;
-        // Default fullPage to false if height is specified, otherwise true
-        const heightSpecified = req.query.height !== undefined;
-        const fullPage = req.query.fullPage === 'true' ? true : 
-                         req.query.fullPage === 'false' ? false : 
-                         !heightSpecified;
-        const debug = req.query.debug === 'true'; // Return debug info instead of screenshot
+        const fullPage = req.query.fullPage !== 'false'; // defaults to true
+        const debug = req.query.debug === 'true'; // Return debug info instead ofscreenshot
         const timeout = parseInt(req.query.timeout) || 30000;
+        const format = req.query.format || 'png'; // 'png', 'jpeg', or 'webp'
+        const quality = req.query.quality ? parseInt(req.query.quality) : undefined; // 0-100 for jpeg/webp
 
         if (!url) {
             return res.status(400).json({ error: 'URL parameter is required' });
@@ -119,7 +102,7 @@ app.get('/screenshot', async (req, res) => {
         });
         
         // Generate App Check token before page loads
-        const appCheckToken = await getAppCheckToken();
+        const appCheckToken = await generateAppCheckToken();
         
         if (appCheckToken) {
             // Enable request interception to add App Check header to all requests
@@ -155,72 +138,37 @@ app.get('/screenshot', async (req, res) => {
         });
         
         page.on('requestfailed', request => {
-            const reason = request.failure()?.errorText || 'unknown';
-            
-            // Ignore ERR_ABORTED - these are expected when page closes (analytics, long-polling, etc.)
-            if (reason === 'net::ERR_ABORTED') {
-                return;
-            }
-            
             const failure = {
                 url: request.url(),
-                reason
+                reason: request.failure()?.errorText || 'unknown'
             };
             failedRequests.push(failure);
             console.log('REQUEST FAILED:', failure.url, '-', failure.reason);
         });
         
-        // Retry logic for page load and content waiting
-        const maxRetries = 3;
-        let lastError = null;
-        
-        for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            try {
-                if (attempt > 1) {
-                    console.log(`Retry attempt ${attempt}/${maxRetries}...`);
-                }
-                
-                await page.goto(decodedUrl, { 
-                    waitUntil: 'networkidle2',
-                    timeout
-                });
+        await page.goto(decodedUrl, { 
+            waitUntil: 'networkidle2',
+            timeout
+        });
 
-                // Wait for custom selector if provided
-                if (selector) {
-                    const decodedSelector = decodeURIComponent(selector);
-                    console.log('Waiting for selector:', decodedSelector);
-                    await page.waitForSelector(decodedSelector, { timeout: timeout / maxRetries });
-                    console.log('Selector found!');
-                }
-
-                // Wait for specific text to appear in the document
-                if (waitForText) {
-                    const decodedText = decodeURIComponent(waitForText);
-                    console.log('Waiting for text:', decodedText);
-                    await page.waitForFunction(
-                        (text) => document.body.innerText.includes(text),
-                        { timeout: timeout / maxRetries },
-                        decodedText
-                    );
-                    console.log('Text found!');
-                }
-                
-                // Success - break out of retry loop
-                lastError = null;
-                break;
-            } catch (err) {
-                lastError = err;
-                console.log(`Attempt ${attempt} failed:`, err.message);
-                
-                if (attempt < maxRetries) {
-                    // Reload the page for next attempt
-                    await page.reload({ waitUntil: 'networkidle2', timeout });
-                }
-            }
+        // Wait for custom selector if provided
+        if (selector) {
+            const decodedSelector = decodeURIComponent(selector);
+            console.log('Waiting for selector:', decodedSelector);
+            await page.waitForSelector(decodedSelector, { timeout });
+            console.log('Selector found!');
         }
-        
-        if (lastError) {
-            throw lastError;
+
+        // Wait for specific text to appear in the document
+        if (waitForText) {
+            const decodedText = decodeURIComponent(waitForText);
+            console.log('Waiting for text:', decodedText);
+            await page.waitForFunction(
+                (text) => document.body.innerText.includes(text),
+                { timeout },
+                decodedText
+            );
+            console.log('Text found!');
         }
 
         // Apply custom delay if specified
@@ -244,17 +192,27 @@ app.get('/screenshot', async (req, res) => {
             });
         }
         
-        const screenshot = await page.screenshot({ 
-            type: 'png',
+        const screenshotOptions = { 
+            type: format === 'jpg' ? 'jpeg' : format, // normalize 'jpg' to 'jpeg'
             fullPage,
             encoding: 'binary'
-        });
+        };
+        
+        // Add quality option for jpeg/webp formats
+        if ((format === 'jpeg' || format === 'jpg' || format === 'webp') && quality !== undefined) {
+            screenshotOptions.quality = Math.max(0, Math.min(100, quality));
+        }
+        
+        const screenshot = await page.screenshot(screenshotOptions);
         
         const buffer = Buffer.from(screenshot);
         console.log('Screenshot size:', buffer.length, 'bytes');
         
+        const contentType = format === 'jpg' || format === 'jpeg' ? 'image/jpeg' : 
+                           format === 'webp' ? 'image/webp' : 'image/png';
+        
         res.writeHead(200, {
-            'Content-Type': 'image/png',
+            'Content-Type': contentType,
             'Content-Length': buffer.length
         });
         res.end(buffer);
@@ -294,6 +252,8 @@ initBrowser().then(() => {
         console.log('  - delay: Delay in ms before taking screenshot (default: 0)');
         console.log('  - fullPage: Capture full page (default: true, set to "false" to disable)');
         console.log('  - timeout: Custom timeout in ms (default: 30000)');
+        console.log('  - format: Image format - "png", "jpeg"/"jpg", or "webp" (default: "png")');
+        console.log('  - quality: Image quality 0-100 for jpeg/webp (optional)');
         console.log('  - debug: Return JSON with console logs and page info instead of screenshot (set to "true")');
     });
 });
