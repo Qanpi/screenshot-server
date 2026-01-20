@@ -45,6 +45,7 @@ async function initBrowser() {
             '--disable-setuid-sandbox',
             '--disable-blink-features=AutomationControlled', // Hide automation
             '--disable-web-security', // Allow cross-origin requests
+            '--font-render-hinting=none'
         ]
     });
     console.log('Browser launched');
