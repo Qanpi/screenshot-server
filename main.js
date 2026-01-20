@@ -12,9 +12,24 @@ console.debug('FIREBASE_APP_ID', FIREBASE_APP_ID);
 // Initialize Firebase Admin
 let firebaseInitialized = false;
 try {
-    // Try to load service account from file or environment
-    const serviceAccountPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-    console.debug('serviceAccountPath', serviceAccountPath);
+    // Try to load service account from environment variable or fallback to local file
+    let serviceAccountPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+    const fs = require('fs');
+    const path = require('path');
+    
+    // Fallback to local service account file if env var is not set
+    if (!serviceAccountPath) {
+        serviceAccountPath = path.join(__dirname, 'serviceAccountKey.json');
+        console.log('GOOGLE_APPLICATION_CREDENTIALS not set, using fallback:', serviceAccountPath);
+    } else {
+        console.log('Using service account from GOOGLE_APPLICATION_CREDENTIALS:', serviceAccountPath);
+    }
+    
+    // Check if file exists
+    if (!fs.existsSync(serviceAccountPath)) {
+        throw new Error(`Service account file not found at: ${serviceAccountPath}`);
+    }
+    
     const serviceAccount = require(serviceAccountPath);
     
     admin.initializeApp({
@@ -25,6 +40,7 @@ try {
     console.log('Firebase Admin initialized with service account');
 } catch (err) {
     console.warn('Could not initialize Firebase Admin:', err.message);
+    console.warn('Stack:', err.stack);
     console.warn('App Check token generation will be disabled');
 }
 
