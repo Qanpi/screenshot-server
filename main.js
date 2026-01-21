@@ -1,5 +1,10 @@
 const express = require('express');
-const puppeteer = require('puppeteer');
+const puppeteer = require('puppeteer-extra');
+const StealthPlugin = require('puppeteer-extra-plugin-stealth');
+
+// Configure stealth plugin with additional options
+puppeteer.use(StealthPlugin());
+
 const admin = require('firebase-admin');
 
 const dotenv = require('dotenv');
@@ -31,22 +36,39 @@ try {
     console.warn('App Check token generation will be disabled');
 }
 
-// Realistic user agent to avoid headless detection
-const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+// More realistic and recent user agent
+const USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 // Launch browser once and reuse
 let browser;
 
 async function initBrowser() {
     browser = await puppeteer.launch({
-        headless: 'new', // Use new headless mode (less detectable)
+        // Use 'new' headless mode which is less detectable, or false for visible browser
+        headless: 'new', // Change to false if you need to see the browser
         args: [
             '--no-sandbox',
             '--disable-setuid-sandbox',
-            '--disable-blink-features=AutomationControlled', // Hide automation
-            '--disable-web-security', // Allow cross-origin requests
-            '--font-render-hinting=none'
-        ]
+            '--disable-blink-features=AutomationControlled',
+            '--disable-web-security',
+            '--disable-features=IsolateOrigins,site-per-process',
+            '--disable-site-isolation-trials',
+            '--disable-dev-shm-usage',
+            '--disable-accelerated-2d-canvas',
+            '--no-first-run',
+            '--no-zygote',
+            '--disable-gpu',
+            '--disable-background-timer-throttling',
+            '--disable-backgrounding-occluded-windows',
+            '--disable-renderer-backgrounding',
+            '--disable-features=TranslateUI',
+            '--disable-ipc-flooding-protection',
+            '--window-size=1920,1080',
+            '--start-maximized',
+            '--lang=en-US,en'
+        ],
+        ignoreHTTPSErrors: true,
+        ignoreDefaultArgs: ['--enable-automation']
     });
     console.log('Browser launched');
 }
@@ -78,7 +100,7 @@ app.get('/screenshot', async (req, res) => {
         const width = parseInt(req.query.width) || 1280;
         const height = parseInt(req.query.height) || 720;
         const delay = parseInt(req.query.delay) || 0;
-        const fullPage = req.query.fullPage !== 'false'; // defaults to true
+        const fullPage = req.query.fullPage === 'true'; // defaults to true
         const debug = req.query.debug === 'true'; // Return debug info instead ofscreenshot
         const timeout = parseInt(req.query.timeout) || 30000;
         const format = req.query.format || 'png'; // 'png', 'jpeg', or 'webp'
@@ -100,9 +122,90 @@ app.get('/screenshot', async (req, res) => {
         // Set realistic user agent
         await page.setUserAgent(USER_AGENT);
         
-        // Hide webdriver property
+        // Enhanced anti-detection measures
         await page.evaluateOnNewDocument(() => {
+            // Remove webdriver property
             Object.defineProperty(navigator, 'webdriver', { get: () => false });
+            
+            // Override the plugins property to use a custom getter
+            Object.defineProperty(navigator, 'plugins', {
+                get: () => [1, 2, 3, 4, 5]
+            });
+            
+            // Override the languages property
+            Object.defineProperty(navigator, 'languages', {
+                get: () => ['en-US', 'en']
+            });
+            
+            // Mock chrome runtime
+            window.chrome = {
+                runtime: {}
+            };
+            
+            // Override permissions
+            const originalQuery = window.navigator.permissions.query;
+            window.navigator.permissions.query = (parameters) => (
+                parameters.name === 'notifications' ?
+                    Promise.resolve({ state: Notification.permission }) :
+                    originalQuery(parameters)
+            );
+            
+            // Mock WebGL vendor and renderer
+            const getParameter = WebGLRenderingContext.prototype.getParameter;
+            WebGLRenderingContext.prototype.getParameter = function(parameter) {
+                if (parameter === 37445) {
+                    return 'Intel Inc.';
+                }
+                if (parameter === 37446) {
+                    return 'Intel Iris OpenGL Engine';
+                }
+                return getParameter.call(this, parameter);
+            };
+            
+            // Mock canvas fingerprinting
+            const toBlob = HTMLCanvasElement.prototype.toBlob;
+            const toDataURL = HTMLCanvasElement.prototype.toDataURL;
+            const getImageData = CanvasRenderingContext2D.prototype.getImageData;
+            
+            // Add noise to canvas fingerprinting
+            CanvasRenderingContext2D.prototype.getImageData = function() {
+                const imageData = getImageData.apply(this, arguments);
+                for (let i = 0; i < imageData.data.length; i += 4) {
+                    imageData.data[i] += Math.floor(Math.random() * 3) - 1;
+                }
+                return imageData;
+            };
+        });
+        
+        // Set extra HTTP headers to look more realistic
+        await page.setExtraHTTPHeaders({
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+            'Upgrade-Insecure-Requests': '1',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Sec-Fetch-User': '?1',
+            'Cache-Control': 'max-age=0'
+        });
+        
+        // Set realistic viewport and screen dimensions
+        await page.setViewport({ 
+            width, 
+            height,
+            deviceScaleFactor: 1,
+            hasTouch: false,
+            isLandscape: width > height,
+            isMobile: false
+        });
+        
+        // Override navigator properties
+        await page.evaluateOnNewDocument(() => {
+            Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
+            Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
+            Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+            Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
         });
         
         // Generate App Check token before page loads
@@ -123,8 +226,6 @@ app.get('/screenshot', async (req, res) => {
             
             console.log('App Check token will be added to all requests via X-Firebase-AppCheck header');
         }
-        
-        await page.setViewport({ width, height });
         
         // Collect console logs and network errors for debugging
         const consoleLogs = [];
@@ -150,10 +251,19 @@ app.get('/screenshot', async (req, res) => {
             console.log('REQUEST FAILED:', failure.url, '-', failure.reason);
         });
         
+        // Add random delay before navigation to mimic human behavior
+        const preNavigationDelay = Math.floor(Math.random() * 1000) + 500; // 500-1500ms
+        await new Promise(resolve => setTimeout(resolve, preNavigationDelay));
+        
+        // Navigate with realistic options
         await page.goto(decodedUrl, { 
-            waitUntil: 'networkidle2',
-            timeout
+            waitUntil: 'domcontentloaded', // Changed from networkidle2 to be less suspicious
+            timeout,
+            referer: 'https://www.google.com/' // Add referer to look like coming from search
         });
+        
+        // Wait a bit after page load to mimic reading time
+        await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * 500) + 200));
 
         // Wait for custom selector if provided
         if (selector) {
