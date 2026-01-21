@@ -95,7 +95,8 @@ app.get('/screenshot', async (req, res) => {
     
     try {
         const url = req.query.url;
-        const selector = req.query.selector;
+        const selector = req.query.selector; // For waiting only
+        const screenshotSelector = req.query.screenshotSelector; // For screenshot target
         const waitForText = req.query.waitForText;
         const width = parseInt(req.query.width) || 1280;
         const height = parseInt(req.query.height) || 720;
@@ -265,7 +266,7 @@ app.get('/screenshot', async (req, res) => {
         // Wait a bit after page load to mimic reading time
         await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * 500) + 200));
 
-        // Wait for custom selector if provided
+        // Wait for custom selector if provided (for waiting only, not screenshot)
         if (selector) {
             const decodedSelector = decodeURIComponent(selector);
             console.log('Waiting for selector:', decodedSelector);
@@ -291,6 +292,19 @@ app.get('/screenshot', async (req, res) => {
             await new Promise(resolve => setTimeout(resolve, delay));
         }
         
+        // Get element handle for screenshot if screenshotSelector is provided
+        let screenshotElementHandle = null;
+        if (screenshotSelector) {
+            const decodedScreenshotSelector = decodeURIComponent(screenshotSelector);
+            console.log('Waiting for screenshot selector:', decodedScreenshotSelector);
+            await page.waitForSelector(decodedScreenshotSelector, { timeout });
+            screenshotElementHandle = await page.$(decodedScreenshotSelector);
+            if (!screenshotElementHandle) {
+                throw new Error(`Element not found for screenshot selector: ${decodedScreenshotSelector}`);
+            }
+            console.log('Screenshot selector found!');
+        }
+        
         // Debug mode: return page info instead of screenshot
         if (debug) {
             const pageContent = await page.content();
@@ -302,13 +316,13 @@ app.get('/screenshot', async (req, res) => {
                 pageTitle: await page.title(),
                 bodyTextLength: bodyText.length,
                 bodyTextPreview: bodyText.substring(0, 2000),
-                htmlLength: pageContent.length
+                htmlLength: pageContent.length,
+                screenshotSelectorFound: screenshotElementHandle !== null
             });
         }
         
         const screenshotOptions = { 
             type: format === 'jpg' ? 'jpeg' : format, // normalize 'jpg' to 'jpeg'
-            fullPage,
             encoding: 'binary'
         };
         
@@ -317,7 +331,16 @@ app.get('/screenshot', async (req, res) => {
             screenshotOptions.quality = Math.max(0, Math.min(100, quality));
         }
         
-        const screenshot = await page.screenshot(screenshotOptions);
+        // If screenshotSelector is provided, screenshot only that element, otherwise screenshot the page
+        let screenshot;
+        if (screenshotElementHandle) {
+            console.log('Taking screenshot of element with selector:', screenshotSelector);
+            screenshot = await screenshotElementHandle.screenshot(screenshotOptions);
+        } else {
+            // Add fullPage option only for page screenshots
+            screenshotOptions.fullPage = fullPage;
+            screenshot = await page.screenshot(screenshotOptions);
+        }
         
         const buffer = Buffer.from(screenshot);
         console.log('Screenshot size:', buffer.length, 'bytes');
@@ -359,12 +382,13 @@ initBrowser().then(() => {
         console.log(`Screenshot endpoint: http://localhost:${PORT}/screenshot?url=https://example.com`);
         console.log('Available parameters:');
         console.log('  - url (required): The URL to screenshot');
-        console.log('  - selector: CSS selector to wait for before taking screenshot');
+        console.log('  - selector: CSS selector to wait for before taking screenshot (does not affect what is screenshotted)');
+        console.log('  - screenshotSelector: CSS selector - if provided, screenshots ONLY this element (otherwise screenshots the page)');
         console.log('  - waitForText: Text to wait for before taking screenshot');
         console.log('  - width: Viewport width (default: 1280)');
         console.log('  - height: Viewport height (default: 720)');
         console.log('  - delay: Delay in ms before taking screenshot (default: 0)');
-        console.log('  - fullPage: Capture full page (default: true, set to "false" to disable)');
+        console.log('  - fullPage: Capture full page (default: false, set to "true" to enable) - only applies when no screenshotSelector is provided');
         console.log('  - timeout: Custom timeout in ms (default: 30000)');
         console.log('  - format: Image format - "png", "jpeg"/"jpg", or "webp" (default: "png")');
         console.log('  - quality: Image quality 0-100 for jpeg/webp (optional)');
