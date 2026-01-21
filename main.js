@@ -1,6 +1,8 @@
 const express = require('express');
 const puppeteer = require('puppeteer-extra');
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
+const fs = require('fs');
+const path = require('path');
 
 // Configure stealth plugin with additional options
 puppeteer.use(StealthPlugin());
@@ -97,6 +99,7 @@ app.get('/screenshot', async (req, res) => {
         const url = req.query.url;
         const selector = req.query.selector; // For waiting only
         const screenshotSelector = req.query.screenshotSelector; // For screenshot target
+        const hideSelector = req.query.hideSelector; // CSS selector to hide with CSS injection
         const waitForText = req.query.waitForText;
         const width = parseInt(req.query.width) || 1280;
         const height = parseInt(req.query.height) || 720;
@@ -106,6 +109,7 @@ app.get('/screenshot', async (req, res) => {
         const timeout = parseInt(req.query.timeout) || 30000;
         const format = req.query.format || 'png'; // 'png', 'jpeg', or 'webp'
         const quality = req.query.quality ? parseInt(req.query.quality) : undefined; // 0-100 for jpeg/webp
+        const saveHtml = req.query.saveHtml === 'true'; // Save HTML to file
 
         if (!url) {
             return res.status(400).json({ error: 'URL parameter is required' });
@@ -266,6 +270,16 @@ app.get('/screenshot', async (req, res) => {
         // Wait a bit after page load to mimic reading time
         await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * 500) + 200));
 
+        // Inject CSS to hide elements if hideSelector is provided
+        if (hideSelector) {
+            const decodedHideSelector = decodeURIComponent(hideSelector);
+            console.log('Hiding selector:', decodedHideSelector);
+            await page.addStyleTag({
+                content: `${decodedHideSelector} { display: none !important; visibility: hidden !important; opacity: 0 !important; }`
+            });
+            console.log('Selector hidden!');
+        }
+
         // Wait for custom selector if provided (for waiting only, not screenshot)
         if (selector) {
             const decodedSelector = decodeURIComponent(selector);
@@ -303,6 +317,27 @@ app.get('/screenshot', async (req, res) => {
                 throw new Error(`Element not found for screenshot selector: ${decodedScreenshotSelector}`);
             }
             console.log('Screenshot selector found!');
+        }
+        
+        // Save HTML to file if requested (after all delays and waiting)
+        if (saveHtml) {
+            const htmlContent = await page.content();
+            const htmlDir = path.join(__dirname, 'saved-html');
+            
+            // Create directory if it doesn't exist
+            if (!fs.existsSync(htmlDir)) {
+                fs.mkdirSync(htmlDir, { recursive: true });
+            }
+            
+            // Generate filename from URL and timestamp
+            const urlObj = new URL(decodedUrl);
+            const hostname = urlObj.hostname.replace(/[^a-z0-9]/gi, '_');
+            const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+            const filename = `${hostname}_${timestamp}.html`;
+            const filepath = path.join(htmlDir, filename);
+            
+            fs.writeFileSync(filepath, htmlContent, 'utf8');
+            console.log(`HTML saved to: ${filepath}`);
         }
         
         // Debug mode: return page info instead of screenshot
@@ -384,6 +419,7 @@ initBrowser().then(() => {
         console.log('  - url (required): The URL to screenshot');
         console.log('  - selector: CSS selector to wait for before taking screenshot (does not affect what is screenshotted)');
         console.log('  - screenshotSelector: CSS selector - if provided, screenshots ONLY this element (otherwise screenshots the page)');
+        console.log('  - hideSelector: CSS selector - elements matching this selector will be hidden with CSS before screenshot');
         console.log('  - waitForText: Text to wait for before taking screenshot');
         console.log('  - width: Viewport width (default: 1280)');
         console.log('  - height: Viewport height (default: 720)');
@@ -392,6 +428,7 @@ initBrowser().then(() => {
         console.log('  - timeout: Custom timeout in ms (default: 30000)');
         console.log('  - format: Image format - "png", "jpeg"/"jpg", or "webp" (default: "png")');
         console.log('  - quality: Image quality 0-100 for jpeg/webp (optional)');
+        console.log('  - saveHtml: Save the page HTML to a local file (set to "true") - saved in saved-html/ directory');
         console.log('  - debug: Return JSON with console logs and page info instead of screenshot (set to "true")');
     });
 });
